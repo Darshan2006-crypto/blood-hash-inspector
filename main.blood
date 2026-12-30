@@ -1,0 +1,218 @@
+namespace hash_forensics
+
+const MAX_FILE_BYTES: u64 = 536870912u64
+const DIALOG_BUFFER_BYTES: u64 = 131072u64
+
+pub extern service FileDialog {
+    @target(os = "windows")
+    fn open_file(mut out: [u8]) -> u64 = "blood_hash_open_file"
+}
+
+pub struct Hashes {
+    pub md5: str = "Not calculated"
+    pub sha1: str = "Not calculated"
+    pub sha256: str = "Not calculated"
+    pub sha512: str = "Not calculated"
+    pub blake3: str = "Not calculated"
+}
+
+pub struct State {
+    pub path: str = ""
+    pub status: str = "READY / Select a local evidence file."
+    pub selected: [bool; 5] = [true, true, true, true, true]
+    pub hashes: Hashes = Hashes {}
+}
+
+pub enum Msg {
+    Path(str),
+    Toggle(u64),
+    Browse,
+    Hash,
+}
+
+priv fn choose_file() -> Option<str> needs { FileDialog } {
+    let buffer: Vec<u8> = Vec.filled(DIALOG_BUFFER_BYTES, 0u8)
+    let capacity = buffer.len()
+    let count = FileDialog.open_file(mut buffer.items.slice_mut(0u64, capacity))
+    if count == 0u64 || count > capacity { return .None }
+    .Some(std.text.from_utf8(buffer.slice(0u64, count)) ?? "")
+}
+
+priv fn hash_bytes(data: [u8], selected: [bool; 5]) -> Hashes {
+    Hashes {
+        md5: if selected[0] { std.enc.hex_str(std.crypto.md5(data)) } else { "Not selected" },
+        sha1: if selected[1] { std.enc.hex_str(std.crypto.sha1(data)) } else { "Not selected" },
+        sha256: if selected[2] { std.enc.hex_32(std.crypto.sha256(data)) } else { "Not selected" },
+        sha512: if selected[3] { std.enc.hex_str(std.crypto.sha512(data)) } else { "Not selected" },
+        blake3: if selected[4] { std.enc.hex_32(std.hash.blake3(data)) } else { "Not selected" },
+    }
+}
+
+priv fn hash_file(path: str, selected: [bool; 5]) -> Hashes needs { std.sys.Fs } fails { std.sys.IoError } {
+    let data = std.sys.Fs.read_regular_bounded(path, MAX_FILE_BYTES)?
+    hash_bytes(data.view_of(), selected)
+}
+
+priv fn digest_row(key: str, label: str, value: str, mut v: ui.View<Msg>) {
+    let label_style = v.style(ui.Style {
+        font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD),
+        color: .Some(ui.Color.srgb(75u8, 255u8, 67u8, 1.0)),
+    })
+    let value_style = v.style(ui.Style {
+        font: ui.Font.sized(11.0, ui.FACE_MONO),
+        color: .Some(ui.Color.srgb(214u8, 232u8, 229u8, 1.0)),
+    })
+    v.row(key, ui.Box { h: .Hug, gap: 14.0, align: .Center }) { mut v =>
+        v.col("label", ui.Box { w: .Fixed(92.0) }) { mut v =>
+            v.text("name", label, label_style)
+        }
+        v.text("value", value, value_style)
+    }
+}
+
+priv fn algorithm_choice(mut v: ui.View<Msg>, key: str, label: str, index: u64, selected: bool) {
+    let state = if selected { ui.kit.CheckState.Checked } else { ui.kit.CheckState.Unchecked }
+    ui.kit.checkbox(mut v, key, label, state, Msg.Toggle(index), .Dark)
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let terminal = ui.Color.srgb(7u8, 10u8, 11u8, 1.0)
+    let panel = ui.Color.srgb(18u8, 22u8, 21u8, 1.0)
+    let neon = ui.Color.srgb(64u8, 255u8, 72u8, 1.0)
+    let cyan = ui.Color.srgb(50u8, 233u8, 255u8, 1.0)
+    let muted = ui.Color.srgb(159u8, 177u8, 170u8, 1.0)
+    let border = ui.Color.srgb(52u8, 105u8, 65u8, 1.0)
+    let root = v.style(ui.Style { bg: .Some(terminal), pad: ui.Insets.all(26.0) })
+    let title = v.style(ui.Style { font: ui.Font.sized(23.0, ui.FACE_MONO), color: .Some(neon) })
+    let section = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_MONO), color: .Some(neon) })
+    let caption = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MONO), color: .Some(muted) })
+    let accent = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MONO), color: .Some(cyan) })
+    let card = v.style(ui.Style {
+        radius: 5.0, corners: .Rounded, bg: .Some(panel)
+        border_w: 1.0, border: .Some(border), clip_children: true
+    })
+    let primary = ui.kit.ButtonStyle { kind: .Primary, size: .Lg, radius: 4.0, fill: true }
+    let secondary = ui.kit.ButtonStyle { kind: .Secondary, size: .Md, radius: 4.0 }
+
+    let selected_count: u64 = 0u64
+    for enabled in s.selected { if enabled { selected_count += 1u64 } }
+    let selected_text = "${selected_count} / 5 HASHES ENABLED"
+
+    v.col("root", ui.Box { h: .Fill, gap: 14.0, style: root }) { mut v =>
+        v.row("topbar", ui.Box { h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+            v.text("brand", "[ HASH FILE // FORENSIC CONSOLE ]", title)
+            v.space()
+            v.text("online", "● SYSTEM READY", accent)
+        }
+        v.text("subtitle", "LOCAL FILE ANALYSIS  /  FIVE DIGESTS  /  NO UPLOADS", caption)
+
+        v.col("workspace", ui.Box { style: card, gap: 12.0 }) { mut v =>
+            v.text("step1", "[01]  SELECT FILE TO HASH", section)
+            v.text("private", "File contents stay on this computer.", caption)
+            v.row("file_row", ui.Box { h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                v.field("path", "Drop a path here or browse for a file", s.path, ui.FieldSpec { w: .Fill, h: .Fixed(44.0) }, |move path| Msg.Path(move path))
+                ui.kit.button(mut v, "browse", "Browse files", secondary, .Dark, Msg.Browse)
+            }
+
+            ui.kit.divider_h(mut v, "section_divider", .Dark)
+            v.row("algorithm_header", ui.Box { h: .Hug, align: .Center }) { mut v =>
+                v.text("step2", "[02]  CHOOSE HASH FUNCTIONS", section)
+                v.space()
+                v.text("selected_count", selected_text, accent)
+            }
+            v.row("algorithm_grid", ui.Box { h: .Hug, gap: 30.0 }) { mut v =>
+                v.col("algorithm_left", ui.Box { gap: 1.0 }) { mut v =>
+                    algorithm_choice(mut v, "md5", "MD5  /  legacy match", 0u64, s.selected[0])
+                    algorithm_choice(mut v, "sha1", "SHA-1  /  legacy match", 1u64, s.selected[1])
+                    algorithm_choice(mut v, "sha256", "SHA-256  /  standard", 2u64, s.selected[2])
+                }
+                v.col("algorithm_right", ui.Box { gap: 1.0 }) { mut v =>
+                    algorithm_choice(mut v, "sha512", "SHA-512  /  strong", 3u64, s.selected[3])
+                    algorithm_choice(mut v, "blake3", "BLAKE3  /  fast", 4u64, s.selected[4])
+                }
+            }
+
+            ui.kit.divider_h(mut v, "launch_divider", .Dark)
+            v.text("step3", "[03]  RUN THE HASHING PROCESS", section)
+            ui.kit.button(mut v, "hash", "[  CALCULATE HASHES  ]", primary, .Dark, Msg.Hash)
+            v.text("status", s.status, accent)
+        }
+
+        v.col("results", ui.Box { style: card, gap: 2.0 }) { mut v =>
+            v.row("results_header", ui.Box { h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                v.text("results_title", "[ DIGEST OUTPUT ]", section)
+                v.space()
+                v.text("algorithm_count", "${selected_count} active", caption)
+            }
+            ui.kit.divider_h(mut v, "d0", .Dark)
+            digest_row("md5", "MD5", s.hashes.md5, mut v)
+            ui.kit.divider_h(mut v, "d1", .Dark)
+            digest_row("sha1", "SHA-1", s.hashes.sha1, mut v)
+            ui.kit.divider_h(mut v, "d2", .Dark)
+            digest_row("sha256", "SHA-256", s.hashes.sha256, mut v)
+            ui.kit.divider_h(mut v, "d3", .Dark)
+            digest_row("sha512", "SHA-512", s.hashes.sha512, mut v)
+            ui.kit.divider_h(mut v, "d4", .Dark)
+            digest_row("blake3", "BLAKE3", s.hashes.blake3, mut v)
+        }
+
+        v.text("note", "MD5 and SHA-1 are for legacy matching only. Digests do not establish evidence authenticity.", caption)
+        v.text("limit", "LOCAL PROCESSING  /  MAX FILE SIZE 512 MiB  /  BLOOD NATIVE", caption)
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, FileDialog } {
+        ui.app.run(
+            "Hash File // Forensic Console",
+            980.0,
+            820.0,
+            State {},
+            draw,
+            |mut s, move msg, mut _cmds| {
+                match move msg {
+                    Msg.Path(path) => {
+                        s.path = move path
+                        s.hashes = Hashes {}
+                        s.status = "READY / File path updated."
+                    }
+                    Msg.Toggle(index) => {
+                        s.selected[index] = !s.selected[index]
+                        s.hashes = Hashes {}
+                        s.status = "READY / Hash selection updated."
+                    }
+                    Msg.Browse => {
+                        if choose_file() is .Some(path) {
+                            s.path = path
+                            s.hashes = Hashes {}
+                            s.status = "FILE LOADED / Ready to calculate."
+                        }
+                    }
+                    Msg.Hash => {
+                        if s.path.trim().is_empty() {
+                            s.status = "SELECT A FILE / Browse for a file first."
+                        } else if selected_count(s.selected) == 0u64 {
+                            s.status = "SELECT A HASH / Enable at least one algorithm."
+                        } else {
+                            try {
+                                s.hashes = hash_file(s.path, s.selected)?
+                                s.status = "COMPLETE / All selected digests calculated."
+                            } catch {
+                                std.sys.IoError { .. } => {
+                                    s.hashes = Hashes {}
+                                    s.status = "READ ERROR / File missing or larger than 512 MiB."
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+        )
+    }
+}
+
+priv fn selected_count(selected: [bool; 5]) -> u64 {
+    let count: u64 = 0u64
+    for enabled in selected { if enabled { count += 1u64 } }
+    count
+}

@@ -1,0 +1,14 @@
+Package {
+    name: "hash_forensics"
+    version: "0.1.0"
+    entry: "hash_forensics.main"
+    deps: [Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }, Dep { name: "ui.app", source: .Blood, allow_ffi: true }]
+    ffi: .Some { value: Ffi {
+        symbols: ["blood_hash_open_file"]
+        windows: Link {
+            c_sources: ["file_dialog_win.c"]
+            c_flags: ["-std=c11", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX"]
+            libs: ["comdlg32", "user32"]
+        }
+    } }
+}
