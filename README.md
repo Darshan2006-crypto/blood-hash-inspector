@@ -1,4 +1,4 @@
-# Hash Inspector
+# Blood Hash Inspector
 
 **A focused desktop workspace for file fingerprints.** Hash Inspector calculates five widely used digests from a local file and presents the results in a forensic console inspired by Blood's native UI.
 
